@@ -151,23 +151,52 @@ if test_df is not None and {"model", "accuracy", "macro_f1"}.issubset(test_df.co
     k4.metric("Battery Recall", f"{bat_tp}/{bat_total}", f"{bat_tp / max(bat_total, 1):.2%} (miss {bat_total - bat_tp})")
 
 tabs = st.tabs([
-    "1. Live Demo",
-    "2. CV & Tuning",
-    "3. Test & Errors",
-    "4. PCA & K-Means",
-    "5. Export Audit",
+    "1. Problem",
+    "2. Data",
+    "3. Models",
+    "4. Diagnosis",
+    "5. Insights",
+    "6. Recommendation",
 ])
 
-# Tab 1: Live Demo
+# Tab 1: Problem
 with tabs[0]:
-    st.subheader("Side-by-Side Local Inference (No Training Libraries Required)")
+    st.subheader("1. Problem — Can a Waste Photo Guide a Sorting Decision?")
+    st.write(
+        "Manual waste sorting is slow and prone to human fatigue, while missing hazardous items such as "
+        "**batteries** creates safety and environmental risks. This project evaluates whether a lightweight "
+        "photo classifier can assist sorting teams in real time."
+    )
+    st.info(
+        f"**How to read this demo:** Use the **Confidence cutoff** slider on the left (currently `{cutoff:.2f}`) "
+        "to control when the system suggests a class versus routing an item for manual verification."
+    )
+
+    test_count = (
+        int(np.sum(meta["matrices"][winner_name]))
+        if "matrices" in meta and winner_name in meta["matrices"]
+        else int(meta.get("n_test", 3953))
+    )
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Held-out Test Images", f"{test_count:,}")
+    c2.metric("Waste Classes", len(classes))
+    c3.metric("Current Review Cutoff", f"{cutoff:.2f}")
+
+# Tab 2: Data
+with tabs[1]:
+    st.subheader("2. Data — Classes, Gallery & Sample Inspection")
+    st.write(
+        "We inspect the waste image dataset across all target categories, including EXIF orientation handling "
+        "and alpha-channel compositing before resizing to 24x24 RGB features for local inference."
+    )
+
     demo_map = meta.get("demo", {})
-    source_mode = st.radio("Image source", ["Dataset demo photo", "Upload custom photo"], horizontal=True)
+    source_mode = st.radio("Image source", ["Dataset demo photo", "Upload custom photo"], horizontal=True, key="data_src")
 
     img_obj = None
     true_label = None
     if source_mode == "Dataset demo photo":
-        pick_cls = st.selectbox("Choose ground-truth class", classes, index=0)
+        pick_cls = st.selectbox("Choose ground-truth class", classes, index=0, key="data_cls")
         true_label = pick_cls
         demo_file = GALLERY / demo_map.get(pick_cls, f"demo-{pick_cls}.png")
         if demo_file.exists():
@@ -175,7 +204,7 @@ with tabs[0]:
         else:
             st.warning(f"Demo image not found: {demo_file}")
     else:
-        uploaded = st.file_uploader("Upload JPG/JPEG/PNG", type=["jpg", "jpeg", "png"])
+        uploaded = st.file_uploader("Upload JPG/JPEG/PNG", type=["jpg", "jpeg", "png"], key="data_upload")
         if uploaded is not None:
             img_obj = Image.open(uploaded)
 
@@ -214,9 +243,13 @@ with tabs[0]:
                     use_container_width=True,
                 )
 
-# Tab 2: CV & Tuning
-with tabs[1]:
-    st.subheader("10-Fold Stratified Validation & MLP Tuning")
+# Tab 3: Models
+with tabs[2]:
+    st.subheader("3. Models — 10-Fold Stratified Validation & MLP Tuning")
+    st.write(
+        "We compare the linear baseline (**Multinomial logistic regression**) against tuned neural architectures "
+        "using 10-fold stratified cross-validation before locking the final weights."
+    )
     if "validation.csv" in tables:
         st.markdown("**Table 1 · Validation Summary**")
         st.dataframe(tables["validation.csv"], use_container_width=True)
@@ -244,9 +277,13 @@ with tabs[1]:
         with st.expander("Logistic Regression 10-Fold Log"):
             st.dataframe(tables["baseline_folds.csv"], use_container_width=True)
 
-# Tab 3: Test & Errors
-with tabs[2]:
-    st.subheader("Held-Out Test Evaluation, Cutoffs & Error Audit")
+# Tab 4: Diagnosis
+with tabs[3]:
+    st.subheader("4. Diagnosis — Held-Out Test Evaluation, Cutoffs & Error Audit")
+    st.write(
+        "Overall accuracy alone hides category risks. Here we audit per-class recall, confidence cutoff trade-offs, "
+        "confusion matrices, and concrete misclassified examples."
+    )
     col_a, col_b = st.columns(2)
     with col_a:
         if recall_df is not None and {baseline_name, winner_name}.issubset(recall_df.columns):
@@ -293,9 +330,13 @@ with tabs[2]:
                 if p.exists():
                     col.image(str(p), caption=f"Pred: {pred_lbl} ({score:.2f})", use_container_width=True)
 
-# Tab 4: PCA & K-Means
-with tabs[3]:
-    st.subheader("Exploratory PCA (15 PCs) & K-Means Clustering")
+# Tab 5: Insights
+with tabs[4]:
+    st.subheader("5. Insights — Exploratory PCA (15 PCs) & K-Means Clustering")
+    st.write(
+        "PCA shows that raw pixel brightness and coarse structure dominate early components, so visually similar "
+        "materials overlap across clusters rather than separating cleanly by waste category."
+    )
     if "clusters.csv" in tables:
         st.dataframe(tables["clusters.csv"], hide_index=True, use_container_width=True)
 
@@ -317,9 +358,14 @@ with tabs[3]:
             ax.set(xlabel="Principal component", ylabel="Variance explained (%)", title="Scree Plot (15 PCs)")
             st.pyplot(fig, clear_figure=True)
 
-# Tab 5: Export Audit
-with tabs[4]:
-    st.subheader("Weight & Metadata Integrity Check")
+# Tab 6: Recommendation
+with tabs[5]:
+    st.subheader("6. Recommendation & Weight Integrity Audit")
+    st.success(
+        "**Deployment recommendation:** Keep human-in-the-loop review active. Use Dense 128 as a triage aid "
+        "paired with a confidence cutoff and mandatory manual checks for high-risk items like batteries."
+    )
+
     checks = []
     for k, req in [("logistic", {"w", "b", "classes"}), ("network", {"w1", "b1", "w2", "b2", "classes"})]:
         present = k in weights
