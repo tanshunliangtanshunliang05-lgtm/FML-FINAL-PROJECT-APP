@@ -159,13 +159,18 @@ tabs = st.tabs([
     "6. Recommendation",
 ])
 
-# Tab 1: Problem
+# Tab 1: Problem & Stakeholder
 with tabs[0]:
-    st.subheader("1. Problem — Can a Waste Photo Guide a Sorting Decision?")
+    st.subheader("1. Problem & Stakeholder — Can a Waste Photo Guide a Sorting Decision?")
     st.write(
         "Manual waste sorting is slow and prone to human fatigue, while missing hazardous items such as "
         "**batteries** creates safety and environmental risks. This project evaluates whether a lightweight "
         "photo classifier can assist sorting teams in real time."
+    )
+    st.success(
+        "**Prospective Stakeholder — SWM Environment's KITARecycle:** "
+        "A recycling programme in Malaysia used here as our classroom context to frame who benefits "
+        "from automated sorting and how misclassifications affect real-world recycling decisions."
     )
     st.info(
         f"**How to read this demo:** Use the **Confidence cutoff** slider on the left (currently `{cutoff:.2f}`) "
