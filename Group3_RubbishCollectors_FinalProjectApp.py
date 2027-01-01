@@ -130,23 +130,27 @@ if recall_df is not None and recall_df.columns[0].startswith("Unnamed"):
 
 if test_df is not None and {"model", "accuracy", "macro_f1"}.issubset(test_df.columns):
     t_idx = test_df.set_index("model")
-    nn_acc = float(t_idx.loc[winner_name, "accuracy"])
-    lr_acc = float(t_idx.loc[baseline_name, "accuracy"])
-    nn_f1 = float(t_idx.loc[winner_name, "macro_f1"])
-    n_test = int(meta.get("n_test", 3953))
-    nn_correct = int(round(nn_acc * n_test))
-    lr_correct = int(round(lr_acc * n_test))
-    ci_low, ci_high = meta.get("ci_pp", [0.0, 0.0])
-    m_nn = np.array(meta["matrices"][winner_name])
-    bat_idx = classes.index("battery")
-    bat_tp = int(m_nn[bat_idx, bat_idx])
-    bat_total = int(m_nn[bat_idx].sum())
+    # Guard against KeyError if metadata model names differ from test.csv
+    if winner_name in t_idx.index and baseline_name in t_idx.index:
+        nn_acc = float(t_idx.loc[winner_name, "accuracy"])
+        lr_acc = float(t_idx.loc[baseline_name, "accuracy"])
+        nn_f1 = float(t_idx.loc[winner_name, "macro_f1"])
+        n_test = int(meta.get("n_test", 3953))
+        nn_correct = int(round(nn_acc * n_test))
+        lr_correct = int(round(lr_acc * n_test))
+        ci_low, ci_high = meta.get("ci_pp", [0.0, 0.0])
+        m_nn = np.array(meta["matrices"][winner_name])
+        bat_idx = classes.index("battery")
+        bat_tp = int(m_nn[bat_idx, bat_idx])
+        bat_total = int(m_nn[bat_idx].sum())
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Dense 128 Test Acc", f"{nn_acc:.2%}", f"{(nn_acc - lr_acc) * 100:+.2f} pp vs LR")
-    k2.metric("Correct Predictions", f"{nn_correct:,} / {n_test:,}", f"+{nn_correct - lr_correct} vs LR")
-    k3.metric("Macro-F1 (Test)", f"{nn_f1:.4f}", f"95% CI: [{ci_low:.2f}, {ci_high:.2f}] pp")
-    k4.metric("Battery Recall", f"{bat_tp}/{bat_total}", f"{bat_tp / max(bat_total, 1):.2%} (miss {bat_total - bat_tp})")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Dense 128 Test Acc", f"{nn_acc:.2%}", f"{(nn_acc - lr_acc) * 100:+.2f} pp vs LR")
+        k2.metric("Correct Predictions", f"{nn_correct:,} / {n_test:,}", f"+{nn_correct - lr_correct} vs LR")
+        k3.metric("Macro-F1 (Test)", f"{nn_f1:.4f}", f"95% CI: [{ci_low:.2f}, {ci_high:.2f}] pp")
+        k4.metric("Battery Recall", f"{bat_tp}/{bat_total}", f"{bat_tp / max(bat_total, 1):.2%} (miss {bat_total - bat_tp})")
+    else:
+        st.warning("Model names in metadata.json do not match test.csv; skipping top KPI cards.")
 
 tabs = st.tabs([
     "1. Problem & Stakeholder",
@@ -192,7 +196,7 @@ with tabs[1]:
         order = np.argsort(counts)
         ax.barh(np.array(classes)[order], np.array(counts)[order], color=GREEN)
         ax.set(xlabel="Images", title="Class Distribution Across Dataset")
-        st.pyplot(fig, clear_figure=True)
+        st.pyplot(fig, width="stretch")
 
     pick_cls = st.selectbox("Select a class to inspect sample images", classes, index=0, key="data_cls")
     st.caption("We resize photos to 24x24, so small words on labels can get lost.")
@@ -200,14 +204,21 @@ with tabs[1]:
     sample_files = samples_map.get(pick_cls, [])
     if sample_files:
         cols = st.columns(min(len(sample_files), 6))
+        rendered = 0
         for col, fname in zip(cols, sample_files[:6]):
             p = GALLERY / fname
             if p.exists():
-                col.image(str(p), caption=pick_cls, use_container_width=True)
+                col.image(str(p), caption=pick_cls, width="stretch")
+                rendered += 1
+        # Surface missing gallery files instead of failing silently
+        if rendered == 0:
+            st.warning(f"No sample gallery files found for {pick_cls}.")
     else:
         demo_file = GALLERY / meta.get("demo", {}).get(pick_cls, f"demo-{pick_cls}.png")
         if demo_file.exists():
             st.image(str(demo_file), caption=f"Demo: {pick_cls}", width=240)
+        else:
+            st.warning(f"Missing demo image for {pick_cls}: {demo_file.name}")
 
 # 3. Models
 with tabs[2]:
@@ -215,7 +226,7 @@ with tabs[2]:
     st.write("Dense 128 beats logistic regression overall, but it still makes mistakes on hard classes like battery and trash.")
     if "validation.csv" in tables:
         st.markdown("**10-Fold Stratified Validation Summary (Mean ± SD)**")
-        st.dataframe(tables["validation.csv"], use_container_width=True)
+        st.dataframe(tables["validation.csv"], width="stretch")
 
     chosen_model = st.selectbox(
         "Select a model to inspect confusion matrix and errors",
@@ -246,7 +257,7 @@ with tabs[2]:
                 j, i, str(int(v)), ha="center", va="center", fontsize=7,
                 color="white" if rates[i, j] > 0.55 else "#12364A",
             )
-        st.pyplot(fig, clear_figure=True)
+        st.pyplot(fig, width="stretch")
 
     with col_rec:
         if recall_df is not None and {baseline_name, winner_name}.issubset(recall_df.columns):
@@ -260,7 +271,7 @@ with tabs[2]:
             ax.set_yticklabels([c.title() for c in ordered.index])
             ax.set(xlim=(0, 1), xlabel="Recall", title="Recall by Category")
             ax.legend(loc="lower right", frameon=False, fontsize=8)
-            st.pyplot(fig, clear_figure=True)
+            st.pyplot(fig, width="stretch")
 
     errors_meta = meta.get("errors", {}).get(chosen_model, {})
     if errors_meta:
@@ -271,7 +282,7 @@ with tabs[2]:
             for col, (fname, pred_lbl, score) in zip(cols, items):
                 p = GALLERY / fname
                 if p.exists():
-                    col.image(str(p), caption=f"Pred: {pred_lbl} ({score:.2f})", use_container_width=True)
+                    col.image(str(p), caption=f"Pred: {pred_lbl} ({score:.2f})", width="stretch")
 
 # 4. Diagnosis
 with tabs[3]:
@@ -299,19 +310,19 @@ with tabs[3]:
                 ax.plot(df_m["epoch"], df_m["val_loss"], linewidth=2.0, label=f"{m} (val)")
             ax.set(title="Loss Curves", xlabel="Epoch", ylabel="Cross-entropy")
             ax.legend(fontsize=7.5, ncol=2)
-            st.pyplot(fig, clear_figure=True)
+            st.pyplot(fig, width="stretch")
         with c2:
             fig, ax = plt.subplots(figsize=(6.2, 3.6))
             for m, df_m in agg.groupby("model"):
                 ax.plot(df_m["epoch"], df_m["val_acc"], linewidth=2.0, label=f"{m} (val acc)")
             ax.set(title="Validation Accuracy Curves", xlabel="Epoch", ylabel="Accuracy")
             ax.legend(fontsize=8)
-            st.pyplot(fig, clear_figure=True)
+            st.pyplot(fig, width="stretch")
 
     if "cutoffs.csv" in tables:
         st.markdown("**Score Cutoff Trade-offs (Dense 128)**")
         st.caption("Even at 0.80 cutoff, some wrong battery guesses still pass.")
-        st.dataframe(tables["cutoffs.csv"].round(4), hide_index=True, use_container_width=True)
+        st.dataframe(tables["cutoffs.csv"].round(4), hide_index=True, width="stretch")
 
 # 5. Insights
 with tabs[4]:
@@ -321,11 +332,12 @@ with tabs[4]:
     selected_k = c_ctrl1.selectbox("Choose number of clusters (k)", ["2", "3", "4", "5"], index=1, key="k_sel")
     space_view = c_ctrl2.radio("Feature space note", ["Raw pixel PCA (15 PCs)", "Hidden-layer sensitivity (reported)"], horizontal=True)
 
+    # Sync reported sensitivity metrics with Notebook Section 4.4
     if space_view == "Hidden-layer sensitivity (reported)":
-        st.info("In the notebook sensitivity check, 15 PCs of MLP ReLU hidden features explained 79.22% variance (k=3 ARI 0.0357, purity 0.3166).")
+        st.info("In the notebook sensitivity check, 15 PCs of MLP ReLU hidden features explained 78.39% variance (k=3 ARI 0.0558, purity 0.3296).")
 
     if "clusters.csv" in tables:
-        st.dataframe(tables["clusters.csv"], hide_index=True, use_container_width=True)
+        st.dataframe(tables["clusters.csv"], hide_index=True, width="stretch")
 
     c_left, c_right = st.columns(2)
     with c_left:
@@ -336,14 +348,14 @@ with tabs[4]:
                 ax.scatter(grp["PC1"], grp["PC2"], s=6, alpha=0.45, label=f"Group {int(g) + 1}")
             ax.set(xlabel="PC1", ylabel="PC2", title=f"PC1 vs PC2 (k={selected_k})")
             ax.legend(markerscale=3, fontsize=8)
-            st.pyplot(fig, clear_figure=True)
+            st.pyplot(fig, width="stretch")
     with c_right:
         explained = meta.get("explained", [])
         if explained:
             fig, ax = plt.subplots(figsize=(6.0, 3.8))
             ax.bar(range(1, len(explained) + 1), 100 * np.array(explained), color=GREEN)
             ax.set(xlabel="Principal component", ylabel="Variance explained (%)", title="Scree Plot (15 PCs)")
-            st.pyplot(fig, clear_figure=True)
+            st.pyplot(fig, width="stretch")
 
     cluster_items = meta.get("clusters", {}).get(selected_k, [])
     if cluster_items:
@@ -356,7 +368,7 @@ with tabs[4]:
                 for col, (fname, lbl) in zip(cols, ex_list):
                     p = GALLERY / fname
                     if p.exists():
-                        col.image(str(p), caption=f"Actual: {lbl}", use_container_width=True)
+                        col.image(str(p), caption=f"Actual: {lbl}", width="stretch")
 
 # 6. Recommendation & Try It
 with tabs[5]:
@@ -379,6 +391,8 @@ with tabs[5]:
         demo_file = GALLERY / demo_map.get(pick_cls, f"demo-{pick_cls}.png")
         if demo_file.exists():
             img_obj = Image.open(demo_file)
+        else:
+            st.warning(f"Missing demo image for {pick_cls}: {demo_file.name}")
     else:
         uploaded = st.file_uploader("Upload JPG/JPEG/PNG", type=["jpg", "jpeg", "png"], key="try_upload")
         if uploaded is not None:
@@ -402,7 +416,7 @@ with tabs[5]:
                 c_lr.dataframe(
                     pd.DataFrame({"class": classes, "prob": p_lr}).sort_values("prob", ascending=False).head(5),
                     hide_index=True,
-                    use_container_width=True,
+                    width="stretch",
                 )
             if has_nn:
                 p_nn = forward_mlp(x, weights["network"])[0]
@@ -416,7 +430,7 @@ with tabs[5]:
                 c_nn.dataframe(
                     pd.DataFrame({"class": classes, "prob": p_nn}).sort_values("prob", ascending=False).head(5),
                     hide_index=True,
-                    use_container_width=True,
+                    width="stretch",
                 )
 
     with st.expander("Weight Integrity Audit"):
@@ -427,7 +441,11 @@ with tabs[5]:
             finite_ok = keys_ok and all(
                 np.isfinite(weights[k][arr_k]).all() for arr_k in req if arr_k != "classes"
             )
-            cls_ok = keys_ok and list(weights[k]["classes"]) == classes
+            # Compare as string arrays to avoid list vs ndarray/bytes mismatches
+            cls_ok = keys_ok and np.array_equal(
+                np.asarray(weights[k]["classes"]).astype(str),
+                np.asarray(classes).astype(str),
+            )
             checks.append({
                 "artifact": f"{k}.npz",
                 "present": present,
@@ -435,5 +453,5 @@ with tabs[5]:
                 "finite_ok": finite_ok,
                 "classes_match_metadata": cls_ok,
             })
-        st.dataframe(pd.DataFrame(checks), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(checks), hide_index=True, width="stretch")
         st.caption(f"Gallery files present: {len(list(GALLERY.glob('*'))) if GALLERY.exists() else 0}")
