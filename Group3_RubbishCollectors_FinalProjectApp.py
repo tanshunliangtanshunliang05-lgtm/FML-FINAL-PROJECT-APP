@@ -52,20 +52,18 @@ def softmax_np(logits: np.ndarray) -> np.ndarray:
 
 
 def forward_logistic(x: np.ndarray, w: dict) -> np.ndarray:
-    logits = x @ w["w"].T + w["b"]
-    return softmax_np(logits)
+    return softmax_np(x @ w["w"].T + w["b"])
 
 
 def forward_mlp(x: np.ndarray, w: dict) -> np.ndarray:
     h = np.maximum(0.0, x @ w["w1"].T + w["b1"])
-    logits = h @ w["w2"].T + w["b2"]
-    return softmax_np(logits)
+    return softmax_np(h @ w["w2"].T + w["b2"])
 
 
 @st.cache_data(show_spinner=False)
 def load_assets_bundle(assets_dir: str):
     root = Path(assets_dir)
-    errors = []
+    notes = []
     meta_path = root / "metadata.json"
     if not meta_path.exists():
         return None, [f"Missing {meta_path}"]
@@ -87,23 +85,23 @@ def load_assets_bundle(assets_dir: str):
         if p.exists():
             tables[name] = pd.read_csv(p)
         else:
-            errors.append(f"Optional/missing CSV: {name}")
+            notes.append(f"Missing CSV: {name}")
 
     weights = {}
     for key, fname in [("logistic", "logistic.npz"), ("network", "network.npz")]:
         p = root / fname
         if not p.exists():
-            errors.append(f"Missing {fname}")
+            notes.append(f"Missing {fname}")
             continue
         with np.load(p, allow_pickle=False) as npz:
             weights[key] = {k: npz[k] for k in npz.files}
 
-    return {"meta": meta, "tables": tables, "weights": weights}, errors
+    return {"meta": meta, "tables": tables, "weights": weights}, notes
 
 
 bundle, load_notes = load_assets_bundle(str(ASSETS))
 if bundle is None:
-    st.error("找不到 `assets/metadata.json`，请确认 App 与 `assets/` 在同一目录。")
+    st.error("Cannot find assets/metadata.json. Please keep this app in the same folder as assets/.")
     st.stop()
 
 meta = bundle["meta"]
@@ -114,14 +112,14 @@ winner_name = meta.get("winner", "Dense 128")
 baseline_name = meta.get("baseline", "Multinomial logistic regression")
 
 # Sidebar controls
-st.sidebar.header("Rubric & Demo Controls")
+st.sidebar.header("Demo Controls")
 cutoff = st.sidebar.slider("Confidence cutoff (human review gate)", 0.0, 0.95, 0.80, 0.05)
-selected_k = st.sidebar.selectbox("PCA K-means clusters (k)", ["2", "3", "4", "5"], index=1)
+st.sidebar.caption("Higher cutoff = fewer auto guesses, more staff checks.")
 show_notes = st.sidebar.checkbox("Show asset load diagnostics", value=False)
 if show_notes and load_notes:
     st.sidebar.caption("\n".join(load_notes))
 
-# Header KPIs synced strictly to generated assets
+# Top KPIs synced to assets
 st.title("Can a waste photo guide a sorting decision?")
 st.caption("BAI1033 Foundations of Machine Learning · Group 3 (Rubbish Collectors) · Offline Streamlit Audit App")
 
@@ -151,7 +149,7 @@ if test_df is not None and {"model", "accuracy", "macro_f1"}.issubset(test_df.co
     k4.metric("Battery Recall", f"{bat_tp}/{bat_total}", f"{bat_tp / max(bat_total, 1):.2%} (miss {bat_total - bat_tp})")
 
 tabs = st.tabs([
-    "1. Problem",
+    "1. Problem & Stakeholder",
     "2. Data",
     "3. Models",
     "4. Diagnosis",
@@ -159,64 +157,237 @@ tabs = st.tabs([
     "6. Recommendation",
 ])
 
-# Tab 1: Problem & Stakeholder
+# 1. Problem & Stakeholder
 with tabs[0]:
-    st.subheader("1. Problem & Stakeholder — Can a Waste Photo Guide a Sorting Decision?")
+    st.subheader("1. Problem & Stakeholder")
     st.write(
-        "Manual waste sorting is slow and prone to human fatigue, while missing hazardous items such as "
-        "**batteries** creates safety and environmental risks. This project evaluates whether a lightweight "
-        "photo classifier can assist sorting teams in real time."
+        "Recycling staff need to decide where an item goes from a photo. Should the camera decide on its own, "
+        "suggest a label for a worker to verify, or leave sorting to staff?"
     )
+    st.write("Simple takeaway: A photo can help, but it should not replace human checking.")
     st.success(
-        "**Prospective Stakeholder — SWM Environment's KITARecycle:** "
-        "A recycling programme in Malaysia used here as our classroom context to frame who benefits "
-        "from automated sorting and how misclassifications affect real-world recycling decisions."
+        "**Stakeholder — SWM Environment's KITARecycle:** A wrong label on **batteries** or mixed waste carries "
+        "safety and contamination risks, so overall accuracy alone is not enough to approve automation."
     )
-    st.info(
-        f"**How to read this demo:** Use the **Confidence cutoff** slider on the left (currently `{cutoff:.2f}`) "
-        "to control when the system suggests a class versus routing an item for manual verification."
-    )
+    with st.expander("Why it matters"):
+        st.write(
+            f"At confidence cutoff `{cutoff:.2f}`, suggestions only appear when the neural network is sufficiently "
+            "sure; lower-confidence or high-risk items still require human review."
+        )
 
-    test_count = (
-        int(np.sum(meta["matrices"][winner_name]))
-        if "matrices" in meta and winner_name in meta["matrices"]
-        else int(meta.get("n_test", 3953))
-    )
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Held-out Test Images", f"{test_count:,}")
-    c2.metric("Waste Classes", len(classes))
-    c3.metric("Current Review Cutoff", f"{cutoff:.2f}")
-
-# Tab 2: Data
+# 2. Data
 with tabs[1]:
-    st.subheader("2. Data — Classes, Gallery & Sample Inspection")
-    st.write(
-        "We inspect the waste image dataset across all target categories, including EXIF orientation handling "
-        "and alpha-channel compositing before resizing to 24x24 RGB features for local inference."
+    st.subheader("2. Data — Classes & Sample Gallery")
+    st.write("Our dataset is not balanced. Clothes have many photos, while batteries have fewer.")
+    counts = meta.get("counts", [])
+    n_dev = int(meta.get("n_dev", 0))
+    n_test = int(meta.get("n_test", 0))
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Total Images", f"{n_dev + n_test:,}")
+    c2.metric("Development Set", f"{n_dev:,}")
+    c3.metric("Held-out Test Set", f"{n_test:,}")
+
+    if counts and len(counts) == len(classes):
+        fig, ax = plt.subplots(figsize=(8.5, 3.0))
+        order = np.argsort(counts)
+        ax.barh(np.array(classes)[order], np.array(counts)[order], color=GREEN)
+        ax.set(xlabel="Images", title="Class Distribution Across Dataset")
+        st.pyplot(fig, clear_figure=True)
+
+    pick_cls = st.selectbox("Select a class to inspect sample images", classes, index=0, key="data_cls")
+    st.caption("We resize photos to 24x24, so small words on labels can get lost.")
+    samples_map = meta.get("samples", {})
+    sample_files = samples_map.get(pick_cls, [])
+    if sample_files:
+        cols = st.columns(min(len(sample_files), 6))
+        for col, fname in zip(cols, sample_files[:6]):
+            p = GALLERY / fname
+            if p.exists():
+                col.image(str(p), caption=pick_cls, use_container_width=True)
+    else:
+        demo_file = GALLERY / meta.get("demo", {}).get(pick_cls, f"demo-{pick_cls}.png")
+        if demo_file.exists():
+            st.image(str(demo_file), caption=f"Demo: {pick_cls}", width=240)
+
+# 3. Models
+with tabs[2]:
+    st.subheader("3. Models — Validation Comparison & Error Audit")
+    st.write("Dense 128 beats logistic regression overall, but it still makes mistakes on hard classes like battery and trash.")
+    if "validation.csv" in tables:
+        st.markdown("**10-Fold Stratified Validation Summary (Mean ± SD)**")
+        st.dataframe(tables["validation.csv"], use_container_width=True)
+
+    chosen_model = st.selectbox(
+        "Select a model to inspect confusion matrix and errors",
+        [baseline_name, winner_name],
+        index=1,
+        key="model_pick",
     )
 
+    col_cm, col_rec = st.columns(2)
+    with col_cm:
+        mat = np.array(meta["matrices"][chosen_model], dtype=float)
+        rates = mat / np.maximum(mat.sum(axis=1, keepdims=True), 1)
+        fig, ax = plt.subplots(figsize=(5.5, 4.4))
+        ax.imshow(rates, cmap="Blues", vmin=0, vmax=1)
+        ax.set(
+            xticks=range(len(classes)),
+            yticks=range(len(classes)),
+            xticklabels=classes,
+            yticklabels=classes,
+            xlabel="Predicted",
+            ylabel="Actual",
+            title=f"Confusion Matrix · {chosen_model}",
+        )
+        plt.setp(ax.get_xticklabels(), rotation=45, ha="right", fontsize=8)
+        ax.tick_params(axis="y", labelsize=8)
+        for (i, j), v in np.ndenumerate(mat):
+            ax.text(
+                j, i, str(int(v)), ha="center", va="center", fontsize=7,
+                color="white" if rates[i, j] > 0.55 else "#12364A",
+            )
+        st.pyplot(fig, clear_figure=True)
+
+    with col_rec:
+        if recall_df is not None and {baseline_name, winner_name}.issubset(recall_df.columns):
+            ordered = recall_df.sort_values(winner_name)
+            y_pos = np.arange(len(ordered))
+            fig, ax = plt.subplots(figsize=(5.5, 4.4))
+            ax.plot([ordered[baseline_name], ordered[winner_name]], [y_pos, y_pos], color="#AFBFCE", lw=2)
+            ax.scatter(ordered[baseline_name], y_pos, color=GOLD, marker="D", s=50, label=baseline_name)
+            ax.scatter(ordered[winner_name], y_pos, color=GREEN, marker="o", s=50, label=winner_name)
+            ax.set_yticks(y_pos)
+            ax.set_yticklabels([c.title() for c in ordered.index])
+            ax.set(xlim=(0, 1), xlabel="Recall", title="Recall by Category")
+            ax.legend(loc="lower right", frameon=False, fontsize=8)
+            st.pyplot(fig, clear_figure=True)
+
+    errors_meta = meta.get("errors", {}).get(chosen_model, {})
+    if errors_meta:
+        err_cls = st.selectbox("Inspect misclassified examples for actual class", classes, key="err_cls")
+        items = errors_meta.get(err_cls, [])
+        if items:
+            cols = st.columns(len(items))
+            for col, (fname, pred_lbl, score) in zip(cols, items):
+                p = GALLERY / fname
+                if p.exists():
+                    col.image(str(p), caption=f"Pred: {pred_lbl} ({score:.2f})", use_container_width=True)
+
+# 4. Diagnosis
+with tabs[3]:
+    st.subheader("4. Diagnosis — Training Curves, Regularisation & Cutoffs")
+    st.write("Without dropout, training loss drops faster than validation loss, which shows some overfitting. We picked Dense 128 without dropout at epoch 15.")
+    curves = tables.get("curves.csv")
+    if curves is not None and {"model", "epoch", "val_loss", "val_acc"}.issubset(curves.columns):
+        available_models = sorted(curves["model"].unique().tolist())
+        selected_models = st.multiselect(
+            "Toggle precomputed MLP settings to compare",
+            available_models,
+            default=[m for m in ["Dense 128", "Dense 128 + dropout"] if m in available_models] or available_models[:2],
+        )
+        max_ep = int(curves["epoch"].max())
+        ep_limit = st.slider("Show up to epoch", 1, max_ep, max_ep)
+
+        sub = curves[(curves["model"].isin(selected_models)) & (curves["epoch"] <= ep_limit)]
+        agg = sub.groupby(["model", "epoch"], as_index=False)[["train_loss", "val_loss", "train_acc", "val_acc", "val_f1"]].mean()
+
+        c1, c2 = st.columns(2)
+        with c1:
+            fig, ax = plt.subplots(figsize=(6.2, 3.6))
+            for m, df_m in agg.groupby("model"):
+                ax.plot(df_m["epoch"], df_m["train_loss"], linestyle="--", alpha=0.65, label=f"{m} (train)")
+                ax.plot(df_m["epoch"], df_m["val_loss"], linewidth=2.0, label=f"{m} (val)")
+            ax.set(title="Loss Curves", xlabel="Epoch", ylabel="Cross-entropy")
+            ax.legend(fontsize=7.5, ncol=2)
+            st.pyplot(fig, clear_figure=True)
+        with c2:
+            fig, ax = plt.subplots(figsize=(6.2, 3.6))
+            for m, df_m in agg.groupby("model"):
+                ax.plot(df_m["epoch"], df_m["val_acc"], linewidth=2.0, label=f"{m} (val acc)")
+            ax.set(title="Validation Accuracy Curves", xlabel="Epoch", ylabel="Accuracy")
+            ax.legend(fontsize=8)
+            st.pyplot(fig, clear_figure=True)
+
+    if "cutoffs.csv" in tables:
+        st.markdown("**Score Cutoff Trade-offs (Dense 128)**")
+        st.caption("Even at 0.80 cutoff, some wrong battery guesses still pass.")
+        st.dataframe(tables["cutoffs.csv"].round(4), hide_index=True, use_container_width=True)
+
+# 5. Insights
+with tabs[4]:
+    st.subheader("5. Insights — Exploratory PCA & K-Means Clusters")
+    st.write("PCA groups photos mostly by brightness (light vs dark), not by waste type. So clustering alone cannot sort waste.")
+    c_ctrl1, c_ctrl2 = st.columns(2)
+    selected_k = c_ctrl1.selectbox("Choose number of clusters (k)", ["2", "3", "4", "5"], index=1, key="k_sel")
+    space_view = c_ctrl2.radio("Feature space note", ["Raw pixel PCA (15 PCs)", "Hidden-layer sensitivity (reported)"], horizontal=True)
+
+    if space_view == "Hidden-layer sensitivity (reported)":
+        st.info("In the notebook sensitivity check, 15 PCs of MLP ReLU hidden features explained 79.22% variance (k=3 ARI 0.0357, purity 0.3166).")
+
+    if "clusters.csv" in tables:
+        st.dataframe(tables["clusters.csv"], hide_index=True, use_container_width=True)
+
+    c_left, c_right = st.columns(2)
+    with c_left:
+        scatter_df = tables.get("scatter.csv")
+        if scatter_df is not None and {"PC1", "PC2", selected_k}.issubset(scatter_df.columns):
+            fig, ax = plt.subplots(figsize=(6.0, 3.8))
+            for g, grp in scatter_df.groupby(selected_k):
+                ax.scatter(grp["PC1"], grp["PC2"], s=6, alpha=0.45, label=f"Group {int(g) + 1}")
+            ax.set(xlabel="PC1", ylabel="PC2", title=f"PC1 vs PC2 (k={selected_k})")
+            ax.legend(markerscale=3, fontsize=8)
+            st.pyplot(fig, clear_figure=True)
+    with c_right:
+        explained = meta.get("explained", [])
+        if explained:
+            fig, ax = plt.subplots(figsize=(6.0, 3.8))
+            ax.bar(range(1, len(explained) + 1), 100 * np.array(explained), color=GREEN)
+            ax.set(xlabel="Principal component", ylabel="Variance explained (%)", title="Scree Plot (15 PCs)")
+            st.pyplot(fig, clear_figure=True)
+
+    cluster_items = meta.get("clusters", {}).get(selected_k, [])
+    if cluster_items:
+        st.markdown(f"**Representative Images Nearest to Each Cluster Centre (k={selected_k})**")
+        for g_idx, g_info in enumerate(cluster_items):
+            st.caption(f"Group {g_idx + 1} · n={g_info.get('n', '?')} · mean brightness={g_info.get('light', 0.0):.3f}")
+            ex_list = g_info.get("examples", [])
+            if ex_list:
+                cols = st.columns(len(ex_list))
+                for col, (fname, lbl) in zip(cols, ex_list):
+                    p = GALLERY / fname
+                    if p.exists():
+                        col.image(str(p), caption=f"Actual: {lbl}", use_container_width=True)
+
+# 6. Recommendation & Try It
+with tabs[5]:
+    st.subheader("6. Recommendation & Try It")
+    st.success(
+        "**Recommendation:** Keep human-in-the-loop review. Use Dense 128 as a suggestion aid with confidence "
+        "gating, and do not automate routing for batteries or mixed/unfamiliar items without local trials."
+    )
+    st.write("Test a demo photo or upload your own below to see how the model scores it.")
+
+    st.markdown("### Try It — Predict Class & Confidence")
     demo_map = meta.get("demo", {})
-    source_mode = st.radio("Image source", ["Dataset demo photo", "Upload custom photo"], horizontal=True, key="data_src")
+    source_mode = st.radio("Input source", ["Dataset demo photo", "Upload custom photo"], horizontal=True, key="try_src")
 
     img_obj = None
     true_label = None
     if source_mode == "Dataset demo photo":
-        pick_cls = st.selectbox("Choose ground-truth class", classes, index=0, key="data_cls")
+        pick_cls = st.selectbox("Choose demo class", classes, index=0, key="try_cls")
         true_label = pick_cls
         demo_file = GALLERY / demo_map.get(pick_cls, f"demo-{pick_cls}.png")
         if demo_file.exists():
             img_obj = Image.open(demo_file)
-        else:
-            st.warning(f"Demo image not found: {demo_file}")
     else:
-        uploaded = st.file_uploader("Upload JPG/JPEG/PNG", type=["jpg", "jpeg", "png"], key="data_upload")
+        uploaded = st.file_uploader("Upload JPG/JPEG/PNG", type=["jpg", "jpeg", "png"], key="try_upload")
         if uploaded is not None:
             img_obj = Image.open(uploaded)
 
     if img_obj is not None:
         left, right = st.columns([1, 2])
         with left:
-            st.image(rgb_image(img_obj), caption=f"Input (true: {true_label})" if true_label else "Input", width=280)
+            st.image(rgb_image(img_obj), caption=f"Input (true: {true_label})" if true_label else "Input", width=260)
         with right:
             x = preprocess_features(img_obj)
             has_lr = "logistic" in weights and {"w", "b"}.issubset(weights["logistic"].keys())
@@ -239,7 +410,7 @@ with tabs[1]:
                 c_nn.markdown(f"**{winner_name}**")
                 c_nn.write(f"Top-1: `{classes[i_nn]}` ({p_nn[i_nn]:.2%})")
                 if p_nn[i_nn] >= cutoff:
-                    st.success(f"Above cutoff ({cutoff:.2f}): show suggestion `{classes[i_nn]}` — still verify before sorting.")
+                    st.success(f"Above cutoff ({cutoff:.2f}): suggest `{classes[i_nn]}` — staff still verify.")
                 else:
                     st.warning(f"Below cutoff ({cutoff:.2f}): route to manual staff check.")
                 c_nn.dataframe(
@@ -248,143 +419,21 @@ with tabs[1]:
                     use_container_width=True,
                 )
 
-# Tab 3: Models
-with tabs[2]:
-    st.subheader("3. Models — 10-Fold Stratified Validation & MLP Tuning")
-    st.write(
-        "We compare the linear baseline (**Multinomial logistic regression**) against tuned neural architectures "
-        "using 10-fold stratified cross-validation before locking the final weights."
-    )
-    if "validation.csv" in tables:
-        st.markdown("**Table 1 · Validation Summary**")
-        st.dataframe(tables["validation.csv"], use_container_width=True)
-
-    curves = tables.get("curves.csv")
-    if curves is not None and {"model", "fold", "epoch", "val_loss", "val_f1"}.issubset(curves.columns):
-        agg = curves.groupby(["model", "epoch"], as_index=False)[["train_loss", "val_loss", "train_acc", "val_acc", "val_f1"]].mean()
-        c1, c2 = st.columns(2)
-        with c1:
-            fig, ax = plt.subplots(figsize=(6.5, 3.6))
-            for m, df_m in agg.groupby("model"):
-                ax.plot(df_m["epoch"], df_m["val_loss"], marker="o", markersize=3, label=m)
-            ax.set(title="Mean Validation Loss by Epoch", xlabel="Epoch", ylabel="Cross-entropy")
-            ax.legend(fontsize=8)
-            st.pyplot(fig, clear_figure=True)
-        with c2:
-            fig, ax = plt.subplots(figsize=(6.5, 3.6))
-            for m, df_m in agg.groupby("model"):
-                ax.plot(df_m["epoch"], df_m["val_f1"], marker="o", markersize=3, label=m)
-            ax.set(title="Mean Validation Macro-F1 by Epoch", xlabel="Epoch", ylabel="Macro-F1")
-            ax.legend(fontsize=8)
-            st.pyplot(fig, clear_figure=True)
-
-    if "baseline_folds.csv" in tables:
-        with st.expander("Logistic Regression 10-Fold Log"):
-            st.dataframe(tables["baseline_folds.csv"], use_container_width=True)
-
-# Tab 4: Diagnosis
-with tabs[3]:
-    st.subheader("4. Diagnosis — Held-Out Test Evaluation, Cutoffs & Error Audit")
-    st.write(
-        "Overall accuracy alone hides category risks. Here we audit per-class recall, confidence cutoff trade-offs, "
-        "confusion matrices, and concrete misclassified examples."
-    )
-    col_a, col_b = st.columns(2)
-    with col_a:
-        if recall_df is not None and {baseline_name, winner_name}.issubset(recall_df.columns):
-            ordered = recall_df.sort_values(winner_name)
-            fig, ax = plt.subplots(figsize=(6.5, 4.2))
-            y_pos = np.arange(len(ordered))
-            ax.plot([ordered[baseline_name], ordered[winner_name]], [y_pos, y_pos], color="#AFBFCE", lw=2)
-            ax.scatter(ordered[baseline_name], y_pos, color=GOLD, marker="D", s=55, label="Logistic regression")
-            ax.scatter(ordered[winner_name], y_pos, color=GREEN, marker="o", s=55, label=winner_name)
-            ax.set_yticks(y_pos)
-            ax.set_yticklabels([c.title() for c in ordered.index])
-            ax.set(xlim=(0, 1), xlabel="Recall", title="Category Recall Dumbbell")
-            ax.legend(loc="lower right", frameon=False, fontsize=8)
-            st.pyplot(fig, clear_figure=True)
-    with col_b:
-        if "cutoffs.csv" in tables:
-            st.markdown("**Score Cutoff Trade-offs (Dense 128)**")
-            st.dataframe(tables["cutoffs.csv"].round(4), hide_index=True, use_container_width=True)
-
-    m_cols = st.columns(2)
-    for ax_col, m_name in zip(m_cols, [baseline_name, winner_name]):
-        mat = np.array(meta["matrices"][m_name], dtype=float)
-        rates = mat / np.maximum(mat.sum(axis=1, keepdims=True), 1)
-        fig, ax = plt.subplots(figsize=(3.0, 2.4))
-        ax.imshow(rates, cmap="Blues", vmin=0, vmax=1)
-        ax.set(xticks=range(len(classes)), yticks=range(len(classes)),
-               xticklabels=classes, yticklabels=classes,
-               xlabel="Predicted", ylabel="Actual", title=f"Confusion: {m_name}")
-        plt.setp(ax.get_xticklabels(), rotation=45, ha="right", fontsize=7.5)
-        ax.tick_params(axis="y", labelsize=7.5)
-        for (i, j), v in np.ndenumerate(mat):
-            ax.text(j, i, str(int(v)), ha="center", va="center", fontsize=6.5,
-                    color="white" if rates[i, j] > 0.55 else "#12364A")
-        ax_col.pyplot(fig, clear_figure=True)
-
-    errors_meta = meta.get("errors", {}).get(winner_name, {})
-    if errors_meta:
-        err_cls = st.selectbox("Inspect Dense 128 misclassified examples for actual class", classes, key="err_cls")
-        items = errors_meta.get(err_cls, [])
-        if items:
-            cols = st.columns(len(items))
-            for col, (fname, pred_lbl, score) in zip(cols, items):
-                p = GALLERY / fname
-                if p.exists():
-                    col.image(str(p), caption=f"Pred: {pred_lbl} ({score:.2f})", use_container_width=True)
-
-# Tab 5: Insights
-with tabs[4]:
-    st.subheader("5. Insights — Exploratory PCA (15 PCs) & K-Means Clustering")
-    st.write(
-        "PCA shows that raw pixel brightness and coarse structure dominate early components, so visually similar "
-        "materials overlap across clusters rather than separating cleanly by waste category."
-    )
-    if "clusters.csv" in tables:
-        st.dataframe(tables["clusters.csv"], hide_index=True, use_container_width=True)
-
-    c_left, c_right = st.columns(2)
-    with c_left:
-        scatter_df = tables.get("scatter.csv")
-        if scatter_df is not None and {"PC1", "PC2", selected_k}.issubset(scatter_df.columns):
-            fig, ax = plt.subplots(figsize=(6.2, 4.0))
-            for g, grp in scatter_df.groupby(selected_k):
-                ax.scatter(grp["PC1"], grp["PC2"], s=6, alpha=0.45, label=f"Group {int(g) + 1}")
-            ax.set(xlabel="PC1", ylabel="PC2", title=f"PC1 vs PC2 (k={selected_k})")
-            ax.legend(markerscale=3, fontsize=8)
-            st.pyplot(fig, clear_figure=True)
-    with c_right:
-        explained = meta.get("explained", [])
-        if explained:
-            fig, ax = plt.subplots(figsize=(6.2, 4.0))
-            ax.bar(range(1, len(explained) + 1), 100 * np.array(explained), color=GREEN)
-            ax.set(xlabel="Principal component", ylabel="Variance explained (%)", title="Scree Plot (15 PCs)")
-            st.pyplot(fig, clear_figure=True)
-
-# Tab 6: Recommendation
-with tabs[5]:
-    st.subheader("6. Recommendation & Weight Integrity Audit")
-    st.success(
-        "**Deployment recommendation:** Keep human-in-the-loop review active. Use Dense 128 as a triage aid "
-        "paired with a confidence cutoff and mandatory manual checks for high-risk items like batteries."
-    )
-
-    checks = []
-    for k, req in [("logistic", {"w", "b", "classes"}), ("network", {"w1", "b1", "w2", "b2", "classes"})]:
-        present = k in weights
-        keys_ok = present and req.issubset(weights[k].keys())
-        finite_ok = keys_ok and all(
-            np.isfinite(weights[k][arr_k]).all() for arr_k in req if arr_k != "classes"
-        )
-        cls_ok = keys_ok and list(weights[k]["classes"]) == classes
-        checks.append({
-            "artifact": f"{k}.npz",
-            "present": present,
-            "keys_ok": keys_ok,
-            "finite_ok": finite_ok,
-            "classes_match_metadata": cls_ok,
-        })
-    st.dataframe(pd.DataFrame(checks), hide_index=True, use_container_width=True)
-    st.caption(f"Gallery files present: {len(list(GALLERY.glob('*'))) if GALLERY.exists() else 0}")
+    with st.expander("Weight Integrity Audit"):
+        checks = []
+        for k, req in [("logistic", {"w", "b", "classes"}), ("network", {"w1", "b1", "w2", "b2", "classes"})]:
+            present = k in weights
+            keys_ok = present and req.issubset(weights[k].keys())
+            finite_ok = keys_ok and all(
+                np.isfinite(weights[k][arr_k]).all() for arr_k in req if arr_k != "classes"
+            )
+            cls_ok = keys_ok and list(weights[k]["classes"]) == classes
+            checks.append({
+                "artifact": f"{k}.npz",
+                "present": present,
+                "keys_ok": keys_ok,
+                "finite_ok": finite_ok,
+                "classes_match_metadata": cls_ok,
+            })
+        st.dataframe(pd.DataFrame(checks), hide_index=True, use_container_width=True)
+        st.caption(f"Gallery files present: {len(list(GALLERY.glob('*'))) if GALLERY.exists() else 0}")
